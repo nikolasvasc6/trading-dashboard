@@ -1,6 +1,9 @@
 {
   "rules": {
     ".read": "auth != null && auth.uid === 'COLE_AQUI_O_SEU_UID'",
-    ".write": "auth != null && auth.uid === 'COLE_AQUI_O_SEU_UID'"
+    ".write": "auth != null && auth.uid === 'COLE_AQUI_O_SEU_UID'",
+    "trades": {
+      ".indexOn": ["ticket"]
+    }
   }
 }

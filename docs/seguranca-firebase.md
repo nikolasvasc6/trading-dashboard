@@ -12,9 +12,11 @@ Siga os passos na ordem. Até o passo 6 nada muda para o EA nem para o site.
 1. Abra o [Firebase Console](https://console.firebase.google.com/project/trading-dashboard-f3b3e/database/trading-dashboard-f3b3e-default-rtdb/rules)
    → Realtime Database → aba **Regras**.
 2. Copie o texto que está lá e guarde (é o seu "desfazer").
-3. Se aparecer algo como `".read": true` / `".write": true`, ou uma data em `now < ...`, o banco
+3. As regras atuais têm `"trades": { ".indexOn": ["ticket"] }`, que o EA usa para achar
+   operações pelo ticket. O modelo novo mantém esse índice.
+4. Se aparecer algo como `".read": true` / `".write": true`, ou uma data em `now < ...`, o banco
    está aberto para qualquer pessoa hoje.
-4. Na aba **Dados**, menu **⋮** → **Exportar JSON**. Guarde o arquivo como backup.
+5. Na aba **Dados**, menu **⋮** → **Exportar JSON**. Guarde o arquivo como backup.
 
 ## 2. Ligar o login com Google
 
