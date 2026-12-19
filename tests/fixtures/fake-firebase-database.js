@@ -33,12 +33,21 @@ function notify() {
   for (const l of [...listeners]) l.cb(snapshot(l.path));
 }
 
-window.__fakeDb = { tree, writes: [] };
+window.__fakeDb = { tree, writes: [], reads: [] };
 
 export function getDatabase() { return {}; }
 export function ref(_db, path = '') { return { path: parts(path).join('/') }; }
+// Imita as regras do banco: se window.__FAKE_DB_DENY__ for true, toda leitura
+// falha com PERMISSION_DENIED, como acontece com uma conta que não é a do dono.
 export function onValue(r, cb, errOrOpts, maybeOpts) {
   const opts = typeof errOrOpts === 'object' ? errOrOpts : maybeOpts || {};
+  const onErr = typeof errOrOpts === 'function' ? errOrOpts : null;
+  window.__fakeDb.reads.push(r.path);
+  if (window.__FAKE_DB_DENY__) {
+    const err = Object.assign(new Error('permission_denied at /' + r.path), { code: 'PERMISSION_DENIED' });
+    queueMicrotask(() => onErr && onErr(err));
+    return () => {};
+  }
   const entry = { path: r.path, cb };
   queueMicrotask(() => cb(snapshot(r.path)));
   if (opts.onlyOnce) return () => {};

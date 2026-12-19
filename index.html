@@ -1798,6 +1798,21 @@
   @media(max-width:320px){
     .bloco-cards-grid { grid-template-columns: repeat(4, 1fr); }
   }
+
+  /* ── Login (Firebase Auth) ──────────────────────────────── */
+  .auth-overlay{position:fixed;inset:0;z-index:500;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px;}
+  .auth-overlay[hidden], .auth-card [hidden]{display:none !important;}
+  .auth-card{width:100%;max-width:380px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--rl);padding:28px 24px;text-align:center;box-shadow:var(--shadow-lg);}
+  .auth-logo{font-size:28px;margin-bottom:10px;}
+  .auth-title{font-size:17px;font-weight:600;color:var(--text);margin-bottom:6px;}
+  .auth-msg{font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:18px;}
+  .auth-card .btn{width:100%;padding:10px 14px;font-size:13px;}
+  .auth-card .btn + .btn{margin-top:8px;}
+  .auth-uid{display:block;margin:0 0 16px;padding:8px 10px;border-radius:var(--r);background:var(--surface-2);border:1px solid var(--border);color:var(--text);font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;user-select:all;}
+  .auth-err{font-size:12px;color:var(--red);margin-top:12px;min-height:1em;}
+  .sidebar-status .auth-logout{margin-left:auto;background:none;border:0;padding:0 2px;color:var(--faint);font-size:11px;cursor:pointer;}
+  .sidebar-status .auth-logout:hover{color:var(--text);}
+  .mobile-logout-btn{flex-shrink:0;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r);color:var(--muted);font-size:12px;padding:6px 9px;cursor:pointer;}
 </style>
 </head>
 <body>
@@ -1867,6 +1882,7 @@
       <div class="sidebar-status">
         <div class="dot spin" id="status-dot"></div>
         <span id="status-text" style="font-size:11px">Conectando...</span>
+        <button class="auth-logout" onclick="window._authSignOut && window._authSignOut()" title="Sair da conta Google">Sair</button>
       </div>
       <div id="sidebar-import-wrap">
         <button class="btn" style="width:100%;font-size:11.5px;padding:7px 10px" onclick="document.getElementById('bybit-file').click()">⬆ Importar CSV</button>
@@ -1892,6 +1908,7 @@
         <span class="mobile-acct-btn-name" id="mobile-topbar-acct">Conta Principal</span>
         <span class="mobile-acct-btn-chevron" id="mobile-acct-chevron">▾</span>
       </button>
+      <button class="mobile-logout-btn" onclick="window._authSignOut && window._authSignOut()" title="Sair da conta Google">Sair</button>
     </div>
 
     <div class="page">
@@ -2366,12 +2383,26 @@
 
 <div class="toast" id="toast"></div>
 
+<!-- Tela de login: cobre o app até o Firebase Auth confirmar o usuário -->
+<div class="auth-overlay" id="auth-overlay">
+  <div class="auth-card">
+    <div class="auth-logo">📈</div>
+    <div class="auth-title" id="auth-title">Trading Dashboard</div>
+    <div class="auth-msg" id="auth-msg">Verificando acesso...</div>
+    <code class="auth-uid" id="auth-uid" hidden></code>
+    <button class="btn btn-primary" id="auth-login-btn" hidden onclick="window._authSignIn && window._authSignIn()">Entrar com Google</button>
+    <button class="btn" id="auth-logout-btn" hidden onclick="window._authSignOut && window._authSignOut()">Sair e usar outra conta</button>
+    <div class="auth-err" id="auth-err"></div>
+  </div>
+</div>
+
 <!-- ================================================================
   FIREBASE CONFIG — substitua os valores abaixo.
 ================================================================ -->
 <script type="module">
 import { initializeApp }                                         from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getDatabase, ref, push, remove, update, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyB5OZAQ6u0erUdCBiIMPQRS_jFZII3_bQM",
@@ -2385,12 +2416,77 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const db  = getDatabase(app);
+const auth = getAuth(app);
+
+/* ── Login (Firebase Auth) ─────────────────────────────────── */
+// Nada é lido do banco antes do login. As regras do Realtime Database
+// (database.rules.json) só liberam o UID do dono; qualquer outra conta
+// Google recebe "permission denied" e vê a tela de acesso negado.
+function _authScreen(state, user, err) {
+  const $ = (id) => document.getElementById(id);
+  const ov = $('auth-overlay');
+  if (state === 'ok') { ov.hidden = true; return; }
+  ov.hidden = false;
+  $('auth-login-btn').hidden  = state !== 'login';
+  $('auth-logout-btn').hidden = state !== 'denied';
+  $('auth-uid').hidden        = state !== 'denied';
+  $('auth-err').textContent   = err || '';
+  if (state === 'login') {
+    $('auth-title').textContent = 'Trading Dashboard';
+    $('auth-msg').textContent   = 'Entre com a sua conta Google para ver os dados.';
+  } else if (state === 'denied') {
+    $('auth-title').textContent = 'Acesso negado';
+    $('auth-msg').textContent   = 'A conta ' + (user?.email || '') + ' não tem permissão neste banco. Se esta é a sua conta, coloque o UID abaixo nas regras do Firebase:';
+    $('auth-uid').textContent   = user?.uid || '';
+  } else {
+    $('auth-msg').textContent   = 'Verificando acesso...';
+  }
+}
+
+function _isDenied(err) {
+  return /permission[_ ]denied/i.test(String(err?.code || '') + ' ' + String(err?.message || ''));
+}
+function _onReadError(err) {
+  console.error(err);
+  if (_isDenied(err)) _authScreen('denied', auth.currentUser);
+  else setStatus('', 'Erro de conexão');
+}
+
+window._authSignIn = async () => {
+  document.getElementById('auth-err').textContent = '';
+  try {
+    await signInWithPopup(auth, new GoogleAuthProvider());
+  } catch (e) {
+    if (e?.code === 'auth/popup-closed-by-user' || e?.code === 'auth/cancelled-popup-request') return;
+    console.error(e);
+    document.getElementById('auth-err').textContent =
+      e?.code === 'auth/popup-blocked' ? 'O navegador bloqueou a janela de login. Libere pop-ups para este site.'
+      : e?.code === 'auth/unauthorized-domain' ? 'Este domínio não está autorizado no Firebase Authentication.'
+      : 'Não foi possível entrar (' + (e?.code || 'erro') + ').';
+  }
+};
+window._authSignOut = async () => {
+  try { await signOut(auth); } catch (e) { console.error(e); }
+  location.reload();
+};
+
+let _dataStarted = false;
+onAuthStateChanged(auth, (user) => {
+  if (!user) { _authScreen('login'); return; }
+  _authScreen('ok', user);
+  if (_dataStarted) return;
+  _dataStarted = true;
+  startData();
+  if (typeof _startAccountsFallback === 'function') _startAccountsFallback();
+});
 
 /* ── Paths ──────────────────────────────────────────────────── */
 function _tradesPath(id)   { return id === 'default' ? 'trades'                  : `accounts/${id}/trades`; }
 function _settingsPath(id) { return id === 'default' ? 'settings/initialBalance' : `accounts/${id}/settings/initialBalance`; }
 function _settingsNode(id) { return id === 'default' ? 'settings'                : `accounts/${id}/settings`; }
 
+/* ── Dados: só começam depois do login ───────────────────── */
+function startData() {
 /* ── 1. REGISTRO DE CONTAS — sincronizado via Firebase ─────── */
 // Ouve accountsRegistry em tempo real; qualquer dispositivo que
 // crie/edite/exclua uma conta atualiza todos os outros ao vivo.
@@ -2419,7 +2515,7 @@ onValue(ref(db, 'accountsRegistry'), (snap) => {
 
   // Sinaliza que o registro chegou (init aguarda isso)
   if (typeof _onAccountsReady === 'function') _onAccountsReady(accounts);
-});
+}, _onReadError);
 
 /* ── Seed: garante conta default no Firebase (migração) ────── */
 // Verifica uma vez se accountsRegistry/default existe; se não, cria.
@@ -2430,6 +2526,7 @@ onValue(ref(db, 'accountsRegistry/default'), (snap) => {
     });
   }
 }, { onlyOnce: true });
+}
 
 /* ── CRUD de contas → Firebase ─────────────────────────────── */
 window._fbSaveAccount   = (id, data) => set(ref(db, 'accountsRegistry/' + id), data);
@@ -2460,10 +2557,7 @@ function subscribeToAccount(accountId) {
     if (!window._tabRestored) { window._tabRestored = true; restoreTab(); }
     buildMonthChips();
     renderAll();
-  }, (err) => {
-    setStatus('', 'Erro de conexão');
-    console.error(err);
-  });
+  }, _onReadError);
 
   _settingsUnsub = onValue(ref(db, _settingsPath(accountId)), (snap) => {
     const val = snap.val();
@@ -2471,7 +2565,7 @@ function subscribeToAccount(accountId) {
     const input = document.getElementById('initial-balance-input');
     if (input && document.activeElement !== input) input.value = initialBalance || '';
     renderKPIs();
-  });
+  }, _onReadError);
 }
 
 window._subscribeToAccount = subscribeToAccount;
@@ -2765,8 +2859,9 @@ function deleteAccount(id) {
 // Enquanto isso, mostra estado de carregamento.
 window._accountsInitialized = false;
 
-// Fallback: se o Firebase demorar muito (sem conexão), usa o cache local
-setTimeout(() => {
+// Fallback: se o Firebase demorar muito (sem conexão), usa o cache local.
+// Só começa a contar depois do login (o módulo Firebase chama esta função).
+function _startAccountsFallback() { setTimeout(() => {
   if (!window._accountsInitialized) {
     const cached = (() => {
       try {
@@ -2784,7 +2879,7 @@ setTimeout(() => {
       _onAccountsReady(fallback);
     }
   }
-}, 4000);
+}, 4000); }
 
 /* ══════════════════════════════════════════════════════════════
    SINGLE SOURCE OF TRUTH — Global Filters

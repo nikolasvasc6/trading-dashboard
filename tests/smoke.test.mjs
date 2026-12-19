@@ -36,6 +36,7 @@ before(async () => {
     html: await readFile(path.join(root, 'index.html'), 'utf8'),
     app: await readFile(path.join(fixtures, 'fake-firebase-app.js'), 'utf8'),
     db: await readFile(path.join(fixtures, 'fake-firebase-database.js'), 'utf8'),
+    auth: await readFile(path.join(fixtures, 'fake-firebase-auth.js'), 'utf8'),
     chart: await readFile(path.join(root, 'node_modules', 'chart.js', 'dist', 'chart.umd.js'), 'utf8'),
   };
   browser = await chromium.launch(
@@ -45,7 +46,18 @@ before(async () => {
 
 after(async () => { await browser?.close(); });
 
-async function openDashboard(viewport) {
+const waitForData = (page) => page.waitForFunction(
+  () => /\d+ ops/.test(document.getElementById('status-text')?.textContent || ''),
+  null, { timeout: 15000 },
+);
+
+const OWNER = { uid: 'dono-teste', email: 'dono@example.com' };
+
+// Abre a página com Firebase falso. Opções:
+//   user: usuário já logado (padrão: o dono); null = deslogado.
+//   deny: o banco recusa as leituras (conta que não é a do dono).
+//   wait: espera os dados carregarem (padrão: true).
+async function openDashboard(viewport, { user = OWNER, deny = false, wait = true } = {}) {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
   const errors = [];
@@ -53,13 +65,18 @@ async function openDashboard(viewport) {
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
-  await page.addInitScript((seed) => { window.__FAKE_DB__ = seed; }, SEED);
+  await page.addInitScript(({ seed, user, deny }) => {
+    window.__FAKE_DB__ = seed;
+    window.__FAKE_AUTH__ = user;
+    window.__FAKE_DB_DENY__ = deny;
+  }, { seed: SEED, user, deny });
   await page.route('**/*', (route) => {
     const url = route.request().url();
     const js = (body) => route.fulfill({ contentType: 'text/javascript', body });
     if (url === BASE) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: files.html });
     if (url.endsWith('/firebasejs/10.12.0/firebase-app.js')) return js(files.app);
     if (url.endsWith('/firebasejs/10.12.0/firebase-database.js')) return js(files.db);
+    if (url.endsWith('/firebasejs/10.12.0/firebase-auth.js')) return js(files.auth);
     if (url.endsWith('/Chart.js/4.4.1/chart.umd.js')) return js(files.chart);
     // Fontes e qualquer outra coisa externa: bloqueadas, o teste roda offline.
     blocked.push(url);
@@ -67,10 +84,7 @@ async function openDashboard(viewport) {
   });
 
   await page.goto(BASE, { waitUntil: 'load' });
-  await page.waitForFunction(
-    () => /\d+ ops/.test(document.getElementById('status-text')?.textContent || ''),
-    null, { timeout: 15000 },
-  );
+  if (wait) await waitForData(page);
   // Recursos externos bloqueados de propósito geram "Failed to load resource";
   // isso não é erro do dashboard.
   const real = () => errors.filter((e) => !/Failed to load resource/.test(e));
@@ -85,6 +99,7 @@ for (const [name, viewport] of [
     const { context, page, errors } = await openDashboard(viewport);
     try {
       assert.match(await page.textContent('#status-text'), /Conta Principal · 3 ops/);
+      assert.equal(await page.isVisible('#auth-overlay'), false, 'a tela de login continua aberta');
       assert.equal((await page.textContent('#kpi-total')).trim(), '3');
       assert.match(await page.textContent('#kpi-winrate'), /^66\.7%$/);
 
@@ -105,6 +120,50 @@ test('não escreve no banco só por abrir a página', async () => {
   try {
     const writes = await page.evaluate(() => window.__fakeDb.writes);
     assert.deepEqual(writes, []);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const [name, viewport] of [
+  ['celular (400px)', { width: 400, height: 860 }],
+  ['desktop (1280px)', { width: 1280, height: 800 }],
+]) {
+  test(`sem login, mostra só a tela de entrada no ${name}`, async () => {
+    const { context, page, errors } = await openDashboard(viewport, { user: null, wait: false });
+    try {
+      await page.waitForSelector('#auth-login-btn', { state: 'visible', timeout: 15000 });
+      assert.equal(await page.isVisible('#auth-overlay'), true);
+      // Nada é lido nem gravado no banco antes do login.
+      assert.deepEqual(await page.evaluate(() => window.__fakeDb.reads), []);
+      assert.deepEqual(await page.evaluate(() => window.__fakeDb.writes), []);
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      assert.ok(overflow <= 1, `a página rola na horizontal (${overflow}px a mais)`);
+
+      // Entrar com Google libera os dados.
+      await page.click('#auth-login-btn');
+      await waitForData(page);
+      assert.equal(await page.isVisible('#auth-overlay'), false);
+      assert.equal((await page.textContent('#kpi-total')).trim(), '3');
+      assert.deepEqual(errors(), [], 'erros no console:\n' + errors().join('\n'));
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('conta que não é a do dono vê acesso negado com o UID', async () => {
+  const intruso = { uid: 'uid-de-outra-pessoa', email: 'outra@example.com' };
+  const { context, page } = await openDashboard({ width: 400, height: 860 }, { user: intruso, deny: true, wait: false });
+  try {
+    await page.waitForSelector('#auth-logout-btn', { state: 'visible', timeout: 15000 });
+    assert.equal(await page.textContent('#auth-title'), 'Acesso negado');
+    assert.equal(await page.textContent('#auth-uid'), 'uid-de-outra-pessoa');
+    assert.equal((await page.textContent('#kpi-total')).trim() === '3', false, 'mostrou dados sem permissão');
+    assert.deepEqual(await page.evaluate(() => window.__fakeDb.writes), []);
   } finally {
     await context.close();
   }
