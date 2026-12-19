@@ -20,3 +20,13 @@ Dashboard pessoal de trading: um único `index.html`, publicado no GitHub Pages.
 - Nunca mudar caminhos do Firebase nem o formato dos dados sem migração para os dados existentes.
 - Nunca colocar no repositório chaves de corretora, senhas ou tokens. O repositório é público.
 - Trabalhar em branch e abrir pull request; o `main` é o que vai ao ar no GitHub Pages.
+
+## Testes
+- `npm install` e depois `npm test`. Roda `tests/smoke.test.mjs` num Chromium headless (Playwright).
+- O teste serve o `index.html` com um Firebase falso em memória (`tests/fixtures/`) e o Chart.js
+  do `node_modules`. Não acessa a rede nem o banco real.
+- Confere, no celular (400px) e no desktop (1280px): a página carrega sem erros no console,
+  os KPIs batem com os trades de exemplo, não há rolagem horizontal e nada é gravado no banco ao abrir.
+- O GitHub Actions roda o mesmo teste em todo pull request (`.github/workflows/test.yml`).
+- Ao mudar a versão do Chart.js ou do Firebase no `index.html`, atualize também o `package.json`
+  e as URLs interceptadas no teste.
